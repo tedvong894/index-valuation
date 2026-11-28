@@ -10,6 +10,7 @@
 <link rel="apple-touch-icon" href="./apple-touch-icon.png">
 <link rel="icon" type="image/png" href="./icon-192.png">
 <title>指数估值分析器</title>
+<script src="./global-data.js"></script>
 <style>
 :root{
   --bg:#f5f6f8;--card:#fff;--line:#e3e6ea;--t1:#1d2129;--t2:#5f6875;--t3:#98a0ab;
@@ -90,9 +91,10 @@ th{background:#fafbfc;color:var(--t2);font-weight:600;font-size:12px}
   <div class="card">
     <label class="label">指数代码 / 名称</label>
     <div class="searchbar">
-      <input id="codeInput" placeholder="如 000300 / 沪深300 / hs300" autocomplete="off">
+      <input id="codeInput" placeholder="输入代码自动生成，如 159655 / 000300" autocomplete="off">
       <button class="btn primary" id="goBtn">分析</button>
     </div>
+    <div class="hint" id="inputHint" style="margin-top:8px">支持指数代码、ETF基金代码、名称或拼音 · 输入后自动生成</div>
     <div class="chips" id="chips"></div>
     <div style="margin-top:14px" class="row">
       <label class="label" style="margin:0">常规定投金额 ¥</label>
@@ -124,16 +126,51 @@ th{background:#fafbfc;color:var(--t2);font-weight:600;font-size:12px}
     '000827':['中证环保','zzhb'],'399812':['养老产业','ylcy'],'980017':['新能源','xny'],
     '931775':['中证全指房地产','csxnc'],'930633':['中证旅游','zzyxf'],'HSHCI':['恒生医疗','hsyl']
   };
+  // 海外指数（内置历史数据，来自 getstockcheck.com，10年周频）
+  var GLOBAL={
+    'SPX':['标普500','SPX.GI'],'NDX':['纳斯达克100','NDX.GI'],'DJI':['道琼斯工业','DJI.GI'],
+    '标普500':['标普500','SPX.GI'],'纳斯达克100':['纳斯达克100','NDX.GI'],'道琼斯':['道琼斯工业','DJI.GI']
+  };
+  // 常见 ETF / 场外基金代码 → 指数代码（用户输基金代码也能识别）
+  var FUND={
+    '159655':'SPX','513500':'SPX','050025':'SPX','006075':'SPX','096001':'SPX',
+    '513100':'NDX','159941':'NDX','270042':'NDX','040046':'NDX',
+    '513180':'HSTECH','513130':'HSTECH','159740':'HSTECH',
+    '510300':'000300','159919':'000300','110020':'000300','000051':'000300',
+    '510500':'000905','159922':'000905','000478':'000905',
+    '510050':'000016','001548':'000016','510880':'000922','159708':'000922',
+    '159915':'399006','110026':'399006','003765':'399006',
+    '588000':'000688','588080':'000688','011612':'000688',
+    '512100':'000852','159845':'000852',
+    '512690':'399997','161725':'399997',
+    '512170':'399989','162605':'399989',
+    '512480':'000935','159995':'000935',
+    '512000':'399975','004069':'399975',
+    '512800':'399986','001594':'399986',
+    '515790':'980017','011103':'980017',
+    '512200':'931775','160218':'931775'
+  };
   var $=function(id){return document.getElementById(id)};
   var cache={};
   var range='all';
 
   function resolve(q){
-    q=String(q||'').trim().toUpperCase();
+    var raw=String(q||'').trim();
+    var q=raw.toUpperCase();
     if(!q) return null;
+    // 基金代码优先
+    if(FUND[q]){
+      var t=FUND[q];
+      if(GLOBAL[t]) return {name:GLOBAL[t][0],slug:GLOBAL[t][1],global:true,fund:raw};
+      return {name:BASE[t][0],slug:BASE[t][1],fund:raw};
+    }
+    // 海外指数
+    if(GLOBAL[q]) return {name:GLOBAL[q][0],slug:GLOBAL[q][1],global:true};
+    for(var g in GLOBAL){if(GLOBAL[g][0].indexOf(raw)>=0) return {name:GLOBAL[g][0],slug:GLOBAL[g][1],global:true}}
+    // A股指数
     if(BASE[q]) return {name:BASE[q][0],slug:BASE[q][1]};
     for(var code in BASE){
-      if(BASE[code][0].indexOf(q)>=0||BASE[code][1].toUpperCase()===q) return {name:BASE[code][0],slug:BASE[code][1]};
+      if(BASE[code][0].indexOf(raw)>=0||BASE[code][1].toUpperCase()===q) return {name:BASE[code][0],slug:BASE[code][1]};
     }
     return null;
   }
@@ -143,8 +180,26 @@ th{background:#fafbfc;color:var(--t2);font-weight:600;font-size:12px}
   function money(n){return '¥'+Number(n).toLocaleString('zh-CN',{maximumFractionDigits:0})}
 
   // 拉取并解析详情页内联历史数据
-  function fetchData(slug){
+  function fetchData(slug,isGlobal){
     if(cache[slug]) return Promise.resolve(cache[slug]);
+    // 海外指数：用内置的历史数据（构建时抓取，无CORS问题）
+    if(isGlobal){
+      var g=(typeof GLOBAL_DATA!=='undefined')?GLOBAL_DATA[slug]:null;
+      if(!g) return Promise.reject(new Error('暂无该指数的历史数据'));
+      var n=g.dates.length;
+      var arr=[];
+      for(var i=0;i<n;i++){
+        var pe=g.peSeries[i],hist=g.peSeries.slice(0,i+1);
+        var below=hist.filter(function(v){return v<=pe}).length;
+        var pct=below/hist.length*100;
+        arr.push({date:g.dates[i],pe_pct:pct,pb_pct:50,point:pe});
+      }
+      // point 字段给 PE 绝对值；单独存 peSeries 供图表用
+      var d={name:g.name,date:g.dates[n-1],pe:g.pe,arr:arr,global:true,
+        peSeries:g.peSeries,pbSeries:g.pbSeries,refs:g.refs,isPE:true};
+      cache[slug]=d;return Promise.resolve(d);
+    }
+    // A股指数：在线抓取 baifenwei
     return fetch('https://baifenwei.com/index/'+slug+'/',{cache:'no-store'})
       .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.text()})
       .then(function(html){
@@ -206,13 +261,17 @@ th{background:#fafbfc;color:var(--t2);font-weight:600;font-size:12px}
         ? '短期与长期分位差异明显，说明近几年的估值中枢相对整个十年发生了偏移，宜以更长窗口为主、短窗口为辅来判断。'
         : '各窗口结论相对一致，估值位置的判断比较稳健。')+'</p>');
     var tt=s.trend>8?'抬升':(s.trend<-8?'回落':'基本平稳');
-    var pt=s.ptTrend>0?'上行':(s.ptTrend<0?'下行':'震荡');
-    out.push('<p>趋势上（近26周均值 对比 前26周均值），估值分位<b>'+tt+'</b>（变动 '+(s.trend>0?'+':'')+num(s.trend)+' 个百分点），同期指数点位<b>'+pt+'</b>（'+(s.ptTrend>0?'+':'')+num(s.ptTrend)+'%）。'+
-      (s.trend<-8&&s.ptTrend<0?'估值与点位同步下行，属于"杀估值+杀盈利预期"的组合，情绪往往较悲观。':
-       s.trend>8&&s.ptTrend>0?'估值与点位同步上行，属于情绪修复驱动的上涨，需留意估值透支。':
-       s.trend<0&&s.ptTrend>0?'点位上行但估值分位下行，说明盈利增长快于股价，估值反而更便宜，是相对健康的结构。':
-       s.trend>0&&s.ptTrend<0?'点位下行但估值分位上行，往往意味着盈利下滑快于股价，需警惕"越跌越贵"。':
-       '估值与点位没有明显背离，维持原有判断即可。')+'</p>');
+    if(d.global){
+      out.push('<p>趋势上（近26周均值 对比 前26周均值），PE 分位<b>'+tt+'</b>（变动 '+(s.trend>0?'+':'')+num(s.trend)+' 个百分点），PE 绝对值变动 '+(s.ptTrend>0?'+':'')+num(s.ptTrend)+'%。当前 PE '+num(d.pe)+' 倍，10 年均值参考 '+num(d.refs&&d.refs.pe?d.refs.pe.mean:null)+' 倍，20% 分位线 '+num(d.refs&&d.refs.pe?d.refs.pe.p20:null)+'、80% 分位线 '+num(d.refs&&d.refs.pe?d.refs.pe.p80:null)+'。PE 与分位方向一致，说明估值的绝对水平和历史位置相互印证。</p>');
+    }else{
+      var pt=s.ptTrend>0?'上行':(s.ptTrend<0?'下行':'震荡');
+      out.push('<p>趋势上（近26周均值 对比 前26周均值），估值分位<b>'+tt+'</b>（变动 '+(s.trend>0?'+':'')+num(s.trend)+' 个百分点），同期指数点位<b>'+pt+'</b>（'+(s.ptTrend>0?'+':'')+num(s.ptTrend)+'%）。'+
+        (s.trend<-8&&s.ptTrend<0?'估值与点位同步下行，属于"杀估值+杀盈利预期"的组合，情绪往往较悲观。':
+         s.trend>8&&s.ptTrend>0?'估值与点位同步上行，属于情绪修复驱动的上涨，需留意估值透支。':
+         s.trend<0&&s.ptTrend>0?'点位上行但估值分位下行，说明盈利增长快于股价，估值反而更便宜，是相对健康的结构。':
+         s.trend>0&&s.ptTrend<0?'点位下行但估值分位上行，往往意味着盈利下滑快于股价，需警惕"越跌越贵"。':
+         '估值与点位没有明显背离，维持原有判断即可。')+'</p>');
+    }
     var g=s.grade,base=Number($('baseInput').value)||0,amt=base*g.mult;
     var rationale=g.key==='add'
       ? '分位低于 33%，按你定的规则属于低估区，执行增持、投入翻倍。'
@@ -290,17 +349,17 @@ th{background:#fafbfc;color:var(--t2);font-weight:600;font-size:12px}
     $('result').innerHTML=
       '<div class="card">'+
         '<div class="ov-head"><div><h2 class="ov-name">'+d.name+'<span class="ov-code">'+d.code+'</span></h2>'+
-        '<div class="ov-date">估值数据日 '+d.date+' · 数据源 baifenwei.com · 近10年周频 '+s.n+' 点</div></div>'+
+        '<div class="ov-date">估值数据日 '+d.date+' · 数据源 '+(d.global?'getstockcheck.com':'baifenwei.com')+' · 近10年周频 '+s.n+' 点</div></div>'+
         '<span class="badge b-'+s.grade.c+'">'+s.grade.label+'</span></div>'+
         '<div class="kpis">'+
           '<div class="kpi"><div class="k">当前PE分位</div><div class="v">'+num(s.cur)+'<small>%</small></div></div>'+
           '<div class="kpi"><div class="k">10年均值分位</div><div class="v">'+num(s.mean)+'<small>%</small></div></div>'+
           '<div class="kpi"><div class="k">近1年样本内位置</div><div class="v">'+num(s.r1)+'<small>%</small></div></div>'+
-          '<div class="kpi"><div class="k">当前点位</div><div class="v">'+num(s.curPt,0)+'</div></div>'+
+          '<div class="kpi"><div class="k">当前'+(d.global?'PE':'点位')+'</div><div class="v">'+num(d.global?d.pe:s.curPt,d.global?1:0)+'</div></div>'+
         '</div>'+
       '</div>'+
       '<div class="card">'+
-        '<div class="row" style="justify-content:space-between"><div><h3 class="chart-title">指数点位走势</h3><p class="chart-sub">近10年周收盘 · 观察价格所处位置</p></div>'+
+        '<div class="row" style="justify-content:space-between"><div><h3 class="chart-title">'+(d.global?'PE 历史走势（周线）':'指数点位走势')+'</h3><p class="chart-sub">'+(d.global?'近10年 PE 绝对值 · 观察估值中枢':'近10年周收盘 · 观察价格所处位置')+'</p></div>'+
         '<div class="rangebar"><button data-r="1y">1年</button><button data-r="3y">3年</button><button data-r="5y">5年</button><button data-r="all" class="on">全部</button></div></div>'+
         '<canvas id="chartPoint"></canvas>'+
       '</div>'+
@@ -331,40 +390,77 @@ th{background:#fafbfc;color:var(--t2);font-weight:600;font-size:12px}
     var a=sliceData(d.arr);
     var cp=$('chartPoint'),ce=$('chartPe');
     if(!cp||!ce)return;
-    drawChart(cp,[{data:a.map(function(x){return x.point}),color:'#3b5f85',width:2,fill:'rgba(59,95,133,.06)',dot:true}],
-      {height:200,labels:[fmtDate(a[0].date),fmtDate(a[a.length-1].date)],fmt:function(v){return v.toFixed(0)}});
-    drawChart(ce,[{data:a.map(function(x){return x.pb_pct}),color:'#9aa7b5',width:1.5},
+    // 海外指数第一张图画 PE 绝对值；A股画点位
+    var series=d.global
+      ? [{data:a.map(function(x){return x.point}),color:'#3b5f85',width:2,fill:'rgba(59,95,133,.06)',dot:true}]
+      : [{data:a.map(function(x){return x.point}),color:'#3b5f85',width:2,fill:'rgba(59,95,133,.06)',dot:true}];
+    drawChart(cp,series,{height:200,labels:[fmtDate(a[0].date),fmtDate(a[a.length-1].date)],
+      fmt:function(v){return v.toFixed(d.global?1:0)}});
+    // 第二张：PE分位走势 + PB分位（海外用真实PB序列算分位）
+    var pbData;
+    if(d.global&&d.pbSeries){
+      var off=d.arr.length-a.length;
+      pbData=a.map(function(_,i){var idx=i+off;var pb=d.pbSeries[idx];
+        var hist=d.pbSeries.slice(0,idx+1);return hist.filter(function(v){return v<=pb}).length/hist.length*100});
+    }else{
+      pbData=a.map(function(x){return x.pb_pct});
+    }
+    drawChart(ce,[{data:pbData,color:'#9aa7b5',width:1.5},
       {data:a.map(function(x){return x.pe_pct}),color:'#3b5f85',width:2,dot:true}],
       {height:210,min:0,max:100,bands:true,labels:[fmtDate(a[0].date),fmtDate(a[a.length-1].date)],fmt:function(v){return v.toFixed(0)+'%'}});
   }
 
-  var currentSlug=null;
-  function run(q){
+  var currentSlug=null,currentKey=null;
+  function run(q,skipHint){
     var r=resolve(q);
-    if(!r){$('result').innerHTML='<div class="card"><div class="err">没找到这个代码。试试 000300、000905、399006，或点上面的快捷标签。</div></div>';return;}
-    $('result').innerHTML='<div class="card"><div class="loading">正在拉取 '+r.name+' 的 10 年历史数据…</div></div>';
-    currentSlug=r.slug;
-    fetchData(r.slug).then(function(d){
-      d.code=null;
-      for(var k in BASE){if(BASE[k][1]===r.slug){d.code=k;break}}
+    if(!r){
+      $('inputHint').innerHTML='<span style="color:#a33b3b">未识别「'+q+'」——支持指数代码、ETF代码、名称或拼音</span>';
+      $('result').innerHTML='<div class="card"><div class="err">没找到这个代码。试试 159655（标普500ETF）、000300、000905，或点上面的快捷标签。</div></div>';
+      return;
+    }
+    if(!skipHint) $('inputHint').textContent='已识别：'+r.name+(r.fund?'（基金代码 '+r.fund+' → 对应指数）':'')+' · 正在生成分析…';
+    $('result').innerHTML='<div class="card"><div class="loading">正在生成 '+r.name+' 的 10 年历史分析…</div></div>';
+    currentSlug=r.slug;currentKey=r;
+    fetchData(r.slug,r.global).then(function(d){
+      d.code=r.fund||(function(){for(var k in BASE){if(BASE[k][1]===r.slug)return k}return ''})();
       render(d);
+      $('inputHint').textContent='已识别：'+r.name+(r.fund?'（基金代码 '+r.fund+' → 跟踪指数）':'')+' · 数据源 baifenwei.com / getstockcheck.com';
     }).catch(function(e){
-      $('result').innerHTML='<div class="card"><div class="err">拉取失败：'+e.message+'。可能是网络或数据源临时不可用，稍后重试。</div></div>';
+      $('result').innerHTML='<div class="card"><div class="err">生成失败：'+e.message+'。可能是网络或数据源临时不可用，稍后重试。</div></div>';
     });
   }
 
-  $('goBtn').onclick=function(){run($('codeInput').value)};
-  $('codeInput').onkeydown=function(e){if(e.key==='Enter')run(this.value)};
+  // 输入即自动生成（防抖 600ms）
+  var timer=null,lastRun='';
+  function onInput(){
+    var q=this.value.trim();
+    clearTimeout(timer);
+    if(!q){$('inputHint').textContent='支持指数代码、ETF基金代码、名称或拼音 · 输入后自动生成';return}
+    var r=resolve(q);
+    if(r)$('inputHint').textContent='已识别：'+r.name+' · 正在生成…';
+    else $('inputHint').textContent='继续输入…（支持 ETF 代码如 159655、指数代码如 000300）';
+    // 精确命中（基金代码/指数代码完整/名称完整）立即生成；否则防抖
+    var exact=r&&(r.fund||(/^\d{6}$/.test(q)&&BASE[q])||(GLOBAL[q.toUpperCase()])||r.name===q);
+    var delay=exact?200:600;
+    timer=setTimeout(function(){
+      if(q!==lastRun){lastRun=q;run(q)}
+    },delay);
+  }
+  $('codeInput').addEventListener('input',onInput);
+  $('goBtn').onclick=function(){clearTimeout(timer);run(this.value?$('codeInput').value:'000300')};
+  $('codeInput').onkeydown=function(e){if(e.key==='Enter'){clearTimeout(timer);run(this.value)}};
   $('baseInput').oninput=function(){if(currentSlug&&cache[currentSlug])render(cache[currentSlug])};
   window.addEventListener('resize',function(){if(currentSlug)draw()});
 
   // 快捷标签
-  var quick=['000300','000905','399006','000016','000852','000688','HSTECH'];
-  $('chips').innerHTML=quick.map(function(c){return '<span class="chip" data-c="'+c+'">'+BASE[c][0]+'</span>'}).join('');
-  $('chips').onclick=function(e){var c=e.target.getAttribute('data-c');if(c){$('codeInput').value=c;run(c)}};
+  var quick=['159655','000300','000905','399006','513100','000852','000688'];
+  $('chips').innerHTML=quick.map(function(c){
+    var r=resolve(c);return '<span class="chip" data-c="'+c+'">'+(r?r.name:c)+'</span>'
+  }).join('');
+  $('chips').onclick=function(e){var c=e.target.getAttribute('data-c');if(c){$('codeInput').value=c;lastRun=c;clearTimeout(timer);run(c)}};
 
   if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(function(){});
-  run('000300');
+  run('000300',true);
 })();
 </script>
 </body>
