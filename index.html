@@ -460,7 +460,10 @@ th{background:#fafbfc;color:var(--t2);font-weight:600;font-size:12px}
   $('chips').onclick=function(e){var c=e.target.getAttribute('data-c');if(c){$('codeInput').value=c;lastRun=c;clearTimeout(timer);run(c)}};
 
   if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(function(){});
-  run('000300',true);
+  // 支持 ?code=159655 直达分享
+  var initCode=new URLSearchParams(location.search).get('code');
+  if(initCode){$('codeInput').value=initCode;lastRun=initCode;run(initCode)}
+  else run('000300',true);
 })();
 </script>
 </body>
